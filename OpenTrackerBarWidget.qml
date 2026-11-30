@@ -654,7 +654,8 @@ PluginComponent {
             }
             else if (item.provider === "cliproxyapi" && item.usage && item.usage.accountProvider === target) {
                 kind = target;
-                var identity = target === "codex" ? item.usage.accountId || item.usage.authIndex : item.usage.authIndex;
+                var identity = item.usage.authIndex;
+                if (target === "codex" && typeof identity === "undefined") identity = item.usage.accountId;
                 sourceId = typeof identity === "string" ? "cliproxyapi:" + target + ":" + identity : "";
                 if (!root.validSourceId(sourceId)) { hasInvalid = true; return; }
                 origin = "cliproxyapi"; sourceEmailParts = root.emailParts(item.usage.accountEmail || (item.usage.usage && item.usage.usage.accountEmail)); accountLabel = sourceEmailParts ? root.maskEmailParts(sourceEmailParts, "prefix", "*", 3) : ""; usage = root.safeUsage(item.usage.usage);
@@ -1539,13 +1540,25 @@ PluginComponent {
                         : 0
                 readonly property real preferencesViewportHeight: Math.max(0, Math.min(preferencesColumn.implicitHeight + Theme.spacingM * 2,
                     popoutBodyBudget > 0 ? popoutBodyBudget - Theme.buttonHeightXS - Theme.spacingS : preferencesColumn.implicitHeight + Theme.spacingM * 2))
-                implicitHeight: preferencesExpanded && popoutBodyBudget > 0
+                implicitHeight: popoutBodyBudget > 0
                     ? Math.min(mainCol.implicitHeight, popoutBodyBudget)
                     : mainCol.implicitHeight
                 property bool preferencesExpanded: false
                 property string zenThresholdDraft: "1.00"
                 property bool zenThresholdInvalid: false
                 property string copiedProvider: ""
+                property var collapsedAccounts: ({})
+
+                function accountCollapsed(item) {
+                    return !!collapsedAccounts[root.sourceIdOf(item)];
+                }
+
+                function toggleAccount(item) {
+                    var next = Object.assign({}, collapsedAccounts);
+                    var key = root.sourceIdOf(item);
+                    if (next[key]) delete next[key]; else next[key] = true;
+                    collapsedAccounts = next;
+                }
 
                 function windowOptions(provider, usage) {
                     return root.availableBarWindows(provider, usage);
@@ -2179,14 +2192,54 @@ PluginComponent {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
-                    // Provider cards
-                    Repeater {
-                        model: root.currentProviders()
+                    // Account cards share one bounded scroll area.
+                    DCommonWidgets.DFlickable {
+                        id: accountCardsFlickable
+                        readonly property var accounts: root.currentProviders()
+                        readonly property real cardLimit: {
+                            var cards = accountCardsColumn.children.filter(function (child) {
+                                return child.isAccountCard === true && child.height > 0;
+                            });
+                            var count = Math.min(3, cards.length);
+                            var height = 0;
+                            for (var i = 0; i < count; i++) height += cards[i].height;
+                            if (count > 1) height += (count - 1) * accountCardsColumn.spacing;
+                            return height;
+                        }
+                        readonly property real availableHeight: {
+                            if (contentWrapper.popoutBodyBudget <= 0) return cardLimit;
+                            var cardIndex = mainCol.children.indexOf(accountCardsFlickable);
+                            var siblings = mainCol.children.slice(0, cardIndex).filter(function (child) {
+                                return child !== contentWrapper && child.visible && child.height > 0;
+                            });
+                            var reserved = 0;
+                            for (var i = 0; i < siblings.length; i++) reserved += siblings[i].height;
+                            if (siblings.length > 0) reserved += siblings.length * mainCol.spacing;
+                            return Math.max(0, contentWrapper.popoutBodyBudget - reserved);
+                        }
+                        width: parent.width
+                        visible: !contentWrapper.preferencesExpanded && accounts.length > 0
+                        height: Math.min(accountCardsColumn.implicitHeight, cardLimit, availableHeight)
+                        contentWidth: width
+                        contentHeight: accountCardsColumn.implicitHeight
+                        clip: true
+                        showScrollBar: contentHeight > height
+                        fadeEdges: contentHeight > height
 
-                        StyledRect {
-                            id: providerCardDelegate
-                            required property var modelData
-                            required property int index
+                        Column {
+                            id: accountCardsColumn
+                            width: accountCardsFlickable.width
+                            spacing: Theme.spacingS
+
+                            Repeater {
+                                model: accountCardsFlickable.accounts
+
+                                StyledRect {
+                                    id: providerCardDelegate
+                                    readonly property bool isAccountCard: true
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool collapsed: contentWrapper.accountCollapsed(modelData)
 
                             visible: !contentWrapper.preferencesExpanded
                             width: mainCol.width
@@ -2203,9 +2256,21 @@ PluginComponent {
                                 spacing: Theme.spacingS
 
                                 // Provider name + login
-                                Row {
-                                    width: parent.width
-                                    spacing: Theme.spacingS
+                                    Row {
+                                        width: parent.width
+                                        spacing: Theme.spacingS
+
+                                    DankActionButton {
+                                        id: collapseAccountButton
+                                        iconName: providerCardDelegate.collapsed ? "expand_more" : "expand_less"
+                                            iconSize: Theme.iconSizeSmall
+                                            buttonSize: Theme.buttonHeightXS
+                                            iconColor: Theme.surfaceText
+                                            backgroundColor: "transparent"
+                                            tooltipText: providerCardDelegate.collapsed ? "Expand account" : "Collapse account"
+                                            Accessible.name: tooltipText
+                                            onClicked: contentWrapper.toggleAccount(providerCardDelegate.modelData)
+                                        }
 
                                     Image {
                                         width: Theme.iconSizeMedium
@@ -2223,7 +2288,7 @@ PluginComponent {
                                     }
 
                                     Item {
-                                        width: Math.max(0, parent.width - Theme.iconSizeMedium - Theme.spacingS * 3 - pinButton.width - providerRefreshButton.width)
+                                        width: Math.max(0, parent.width - Theme.iconSizeMedium - collapseAccountButton.width - pinButton.width - providerRefreshButton.width - Theme.spacingS * 4)
                                         height: Math.max(providerName.implicitHeight, providerPlan.implicitHeight)
                                         anchors.verticalCenter: parent.verticalCenter
 
@@ -2242,7 +2307,7 @@ PluginComponent {
 
                                         StyledText {
                                             id: providerPlan
-                                            visible: !!providerCardDelegate.modelData.usage && !!providerCardDelegate.modelData.usage.plan
+                                            visible: !providerCardDelegate.collapsed && !!providerCardDelegate.modelData.usage && !!providerCardDelegate.modelData.usage.plan
                                             width: visible ? Math.min(implicitWidth, parent.width * 0.38) : 0
                                             anchors.right: parent.right
                                             anchors.verticalCenter: parent.verticalCenter
@@ -2293,7 +2358,7 @@ PluginComponent {
                                 Row {
                                     width: parent.width
                                     spacing: Theme.spacingXS
-                                    visible: root.isBarSourceSelected(root.sourceIdOf(providerCardDelegate.modelData))
+                                    visible: !providerCardDelegate.collapsed && root.isBarSourceSelected(root.sourceIdOf(providerCardDelegate.modelData))
                                         && providerCardDelegate.modelData.provider !== "opencode-zen"
                                         && contentWrapper.windowOptions(providerCardDelegate.modelData.provider, providerCardDelegate.modelData.usage).length >= 2
                                     StyledText {
@@ -2328,7 +2393,7 @@ PluginComponent {
 
                                 Row {
                                     spacing: Theme.spacingXS
-                                    visible: root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData))
+                                    visible: !providerCardDelegate.collapsed && (root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData)))
 
                                     StyledText {
                                         text: root.sourceIsStale(root.sourceIdOf(providerCardDelegate.modelData)) ? "Stale · " + root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData)) : "Updated " + root.sourceUpdatedLabel(root.sourceIdOf(providerCardDelegate.modelData))
@@ -2338,7 +2403,7 @@ PluginComponent {
                                 }
 
                                 StyledText {
-                                    visible: !!providerCardDelegate.modelData.usage && providerCardDelegate.modelData.usage.creditsRemaining !== undefined
+                                    visible: !providerCardDelegate.collapsed && !!providerCardDelegate.modelData.usage && providerCardDelegate.modelData.usage.creditsRemaining !== undefined
                                     text: "Credits remaining: " + (providerCardDelegate.modelData.usage ? providerCardDelegate.modelData.usage.creditsRemaining : "")
                                     font.pixelSize: Theme.fontSizeSmall
                                     color: Theme.surfaceVariantText
@@ -2348,7 +2413,7 @@ PluginComponent {
                                     id: bankedResetsSection
                                     width: parent.width
                                     spacing: Theme.spacingS
-                                    visible: providerCardDelegate.modelData.provider === "codex"
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "codex"
 
                                     Column {
                                         width: parent.width
@@ -2394,7 +2459,7 @@ PluginComponent {
                                         wrapMode: Text.WordWrap
                                     }
 
-                                    DCommonWidgets.DFlickable {
+                                    Column {
                                         id: resetExpiryFlickable
                                         readonly property var credits: {
                                             var summary = root.resetCreditsOf(providerCardDelegate.modelData.usage);
@@ -2402,47 +2467,36 @@ PluginComponent {
                                         }
                                         width: parent.width
                                         visible: credits.length > 0
-                                        height: Math.min(resetExpiryRows.implicitHeight, Theme.buttonHeightS * 4)
-                                        contentWidth: width
-                                        contentHeight: resetExpiryRows.implicitHeight
-                                        clip: true
-                                        showScrollBar: contentHeight > height
-                                        fadeEdges: contentHeight > height
+                                        spacing: Theme.spacingXS
 
-                                        Column {
-                                            id: resetExpiryRows
-                                            width: resetExpiryFlickable.width
-                                             spacing: Theme.spacingXS
+                                        Repeater {
+                                            model: resetExpiryFlickable.credits
 
-                                            Repeater {
-                                                model: resetExpiryFlickable.credits
+                                            Row {
+                                                id: expiryDelegate
+                                                required property var modelData
+                                                required property int index
+                                                width: resetExpiryFlickable.width
+                                                spacing: Theme.spacingS
+                                                readonly property var expiry: root.resetExpiryInfo(modelData)
 
-                                                 Row {
-                                                     id: expiryDelegate
-                                                     required property var modelData
-                                                     required property int index
-                                                     width: resetExpiryRows.width
-                                                     spacing: Theme.spacingS
-                                                     readonly property var expiry: root.resetExpiryInfo(modelData)
-
-                                                    StyledText {
-                                                        id: resetIndexLabel
-                                                         text: "Reset " + (expiryDelegate.index + 1)
-                                                         font.pixelSize: Theme.fontSizeSmall
-                                                         font.weight: Font.Medium
-                                                         color: Theme.surfaceVariantText
-                                                     }
-                                                     StyledText {
-                                                         width: Math.max(0, expiryDelegate.width - resetIndexLabel.implicitWidth - expiryDelegate.spacing)
-                                                        text: expiryDelegate.expiry && expiryDelegate.expiry.kind === "never" ? "No expiry"
-                                                            : expiryDelegate.expiry && expiryDelegate.expiry.label
-                                                                ? expiryDelegate.expiry.label + (expiryDelegate.expiry.kind === "dated" && Number.isFinite(expiryDelegate.expiry.epoch)
-                                                                    ? " · " + Qt.formatDateTime(new Date(expiryDelegate.expiry.epoch), "yyyy-MM-dd hh:mm") : "")
-                                                                : "Expiry unknown"
-                                                         font.pixelSize: Theme.fontSizeSmall
-                                                         color: expiryDelegate.expiry && expiryDelegate.expiry.urgent ? Theme.error : Theme.surfaceVariantText
-                                                         wrapMode: Text.WordWrap
-                                                     }
+                                                StyledText {
+                                                    id: resetIndexLabel
+                                                    text: "Reset " + (expiryDelegate.index + 1)
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    font.weight: Font.Medium
+                                                    color: Theme.surfaceVariantText
+                                                }
+                                                StyledText {
+                                                    width: Math.max(0, expiryDelegate.width - resetIndexLabel.implicitWidth - expiryDelegate.spacing)
+                                                    text: expiryDelegate.expiry && expiryDelegate.expiry.kind === "never" ? "No expiry"
+                                                        : expiryDelegate.expiry && expiryDelegate.expiry.label
+                                                            ? expiryDelegate.expiry.label + (expiryDelegate.expiry.kind === "dated" && Number.isFinite(expiryDelegate.expiry.epoch)
+                                                                ? " · " + Qt.formatDateTime(new Date(expiryDelegate.expiry.epoch), "yyyy-MM-dd hh:mm") : "")
+                                                            : "Expiry unknown"
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: expiryDelegate.expiry && expiryDelegate.expiry.urgent ? Theme.error : Theme.surfaceVariantText
+                                                    wrapMode: Text.WordWrap
                                                 }
                                             }
                                         }
@@ -2463,7 +2517,7 @@ PluginComponent {
                                 // Error state for this provider
                                 Row {
                                     width: parent.width
-                                    visible: providerCardDelegate.modelData.origin !== "cliproxyapi" && (root.sourceError(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || !!providerCardDelegate.modelData.error)
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.origin !== "cliproxyapi" && (root.sourceError(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || !!providerCardDelegate.modelData.error)
                                     spacing: Theme.spacingXS
 
                                     DankIcon {
@@ -2486,7 +2540,7 @@ PluginComponent {
                                 Row {
                                     width: parent.width
                                     spacing: Theme.spacingXS
-                                    visible: providerCardDelegate.modelData.origin !== "cliproxyapi" && root.sourceError(root.sourceIdOf(providerCardDelegate.modelData)) !== ""
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.origin !== "cliproxyapi" && root.sourceError(root.sourceIdOf(providerCardDelegate.modelData)) !== ""
                                         && (root.sourceHint(root.sourceIdOf(providerCardDelegate.modelData)) !== "" || root.sourceRecoveryCommand(root.sourceIdOf(providerCardDelegate.modelData)) !== "")
                                     StyledText {
                                         width: Math.max(0, parent.width - recoveryActions.width - Theme.spacingXS)
@@ -2520,7 +2574,7 @@ PluginComponent {
                                 }
 
                                 Row {
-                                    visible: providerCardDelegate.modelData.provider === "opencode-zen" && root.providerBalanceText(providerCardDelegate.modelData.usage) !== ""
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "opencode-zen" && root.providerBalanceText(providerCardDelegate.modelData.usage) !== ""
                                     spacing: Theme.spacingS
 
                                     StyledText {
@@ -2539,14 +2593,14 @@ PluginComponent {
                                 }
 
                                 StyledText {
-                                    visible: providerCardDelegate.modelData.provider === "opencode-zen" && providerCardDelegate.modelData.usage && root.validNumber(providerCardDelegate.modelData.usage.availableDollars) !== null && ((root.validNumber(providerCardDelegate.modelData.usage.balanceDollars) !== null && Math.abs(Number(providerCardDelegate.modelData.usage.availableDollars) - Number(providerCardDelegate.modelData.usage.balanceDollars)) >= 0.01) || (root.validNumber(providerCardDelegate.modelData.usage.balanceMicroCents) !== null && Math.abs(Number(providerCardDelegate.modelData.usage.availableDollars) - Number(providerCardDelegate.modelData.usage.balanceMicroCents) / 100000000) >= 0.01))
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "opencode-zen" && providerCardDelegate.modelData.usage && root.validNumber(providerCardDelegate.modelData.usage.availableDollars) !== null && ((root.validNumber(providerCardDelegate.modelData.usage.balanceDollars) !== null && Math.abs(Number(providerCardDelegate.modelData.usage.availableDollars) - Number(providerCardDelegate.modelData.usage.balanceDollars)) >= 0.01) || (root.validNumber(providerCardDelegate.modelData.usage.balanceMicroCents) !== null && Math.abs(Number(providerCardDelegate.modelData.usage.availableDollars) - Number(providerCardDelegate.modelData.usage.balanceMicroCents) / 100000000) >= 0.01))
                                     text: "Available: $" + Number(providerCardDelegate.modelData.usage.availableDollars).toFixed(2)
                                     font.pixelSize: Theme.fontSizeSmall
                                     color: Theme.surfaceVariantText
                                 }
 
                                 StyledText {
-                                    visible: providerCardDelegate.modelData.provider === "opencode-zen" && providerCardDelegate.modelData.usage && !!(providerCardDelegate.modelData.usage.billingMode || providerCardDelegate.modelData.usage.mode)
+                                    visible: !providerCardDelegate.collapsed && providerCardDelegate.modelData.provider === "opencode-zen" && providerCardDelegate.modelData.usage && !!(providerCardDelegate.modelData.usage.billingMode || providerCardDelegate.modelData.usage.mode)
                                     text: {
                                         var mode = String(providerCardDelegate.modelData.usage.billingMode || providerCardDelegate.modelData.usage.mode).toLowerCase();
                                         if (mode === "prepaid") return "Prepaid";
@@ -2558,7 +2612,7 @@ PluginComponent {
                                 }
 
                                 Repeater {
-                                    model: providerCardDelegate.modelData.provider === "opencode-zen" ? [] : root.providerUsageWindows(providerCardDelegate.modelData.provider, providerCardDelegate.modelData.usage)
+                                    model: providerCardDelegate.collapsed || providerCardDelegate.modelData.provider === "opencode-zen" ? [] : root.providerUsageWindows(providerCardDelegate.modelData.provider, providerCardDelegate.modelData.usage)
                                     Column {
                                         id: quotaWindowDelegate
                                         required property var modelData
@@ -2606,6 +2660,8 @@ PluginComponent {
                                         }
                                     }
                                 }
+                            }
+                        }
                             }
                         }
                     }

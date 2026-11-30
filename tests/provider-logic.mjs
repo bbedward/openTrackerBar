@@ -5,6 +5,24 @@ import test from "node:test";
 
 const source = readFileSync(new URL("../OpenTrackerBarWidget.qml", import.meta.url), "utf8");
 
+test("account cards collapse by stable source ID and use one bounded viewport", () => {
+    assert.match(source, /function accountCollapsed\(item\)[\s\S]*?collapsedAccounts\[root\.sourceIdOf\(item\)\]/);
+    assert.match(source, /function toggleAccount\(item\)[\s\S]*?var key = root\.sourceIdOf\(item\);[\s\S]*?collapsedAccounts = next;/);
+    assert.match(source, /readonly property real cardLimit:[\s\S]*?accountCardsColumn\.children\.filter/);
+    assert.match(source, /return child\.isAccountCard === true && child\.height > 0/);
+    assert.match(source, /var count = Math\.min\(3, cards\.length\)/);
+    assert.match(source, /if \(count > 1\) height \+= \(count - 1\) \* accountCardsColumn\.spacing/);
+    assert.match(source, /readonly property bool isAccountCard: true/);
+    assert.match(source, /height: Math\.min\(accountCardsColumn\.implicitHeight, cardLimit, availableHeight\)/);
+    assert.match(source, /contentHeight: accountCardsColumn\.implicitHeight/);
+    assert.match(source, /readonly property real availableHeight:[\s\S]*?mainCol\.children\.indexOf\(accountCardsFlickable\)/);
+    assert.match(source, /mainCol\.children\.slice\(0, cardIndex\)\.filter/);
+    assert.match(source, /return child !== contentWrapper && child\.visible && child\.height > 0/);
+    assert.match(source, /contentWrapper\.popoutBodyBudget - reserved/);
+    assert.match(source, /width: Math\.max\(0, parent\.width - Theme\.iconSizeMedium - collapseAccountButton\.width - pinButton\.width - providerRefreshButton\.width - Theme\.spacingS \* 4\)/);
+    assert.doesNotMatch(source, /DCommonWidgets\.DFlickable \{\n\s*id: resetExpiryFlickable/);
+});
+
 function functionSource(name) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, `missing QML function ${name}`);
@@ -791,14 +809,14 @@ test("family output keeps identities while masking account emails", () => {
         { provider: "codex", usage: { primary: { usedPercent: 10 } } },
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "acct-b", authIndex: "auth-b", accountEmail: "alice@example.invalid", usage: { primary: { usedPercent: 20 } } } },
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "acct-a", authIndex: "auth-a", accountEmail: "alex@example.invalid", usage: { primary: { usedPercent: 30 } } } },
-        { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "bad/id", authIndex: "auth-c", usage: { primary: { usedPercent: 40 } } } }
+        { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "acct-c", authIndex: "bad/id", usage: { primary: { usedPercent: 40 } } } }
     ];
     root.fetchActive.codex = true;
     root.pendingFetches = 1;
     root.finishFetch("codex", 0, JSON.stringify(rows));
-    assert.deepEqual(Array.from(root.openaiProviders, item => item.sourceId), ["codex", "cliproxyapi:codex:acct-a", "cliproxyapi:codex:acct-b"]);
+    assert.deepEqual(Array.from(root.openaiProviders, item => item.sourceId), ["codex", "cliproxyapi:codex:auth-a", "cliproxyapi:codex:auth-b"]);
     assert.equal(root.sourceIdOf(root.openaiProviders[0]), "codex");
-    assert.equal(root.sourceKind("cliproxyapi:codex:acct-a"), "codex");
+    assert.equal(root.sourceKind("cliproxyapi:codex:auth-a"), "codex");
     assert.deepEqual(Array.from(root.openaiProviders.slice(1), item => item.accountLabel), ["al***@ex***", "al***@ex***"]);
     assert.equal(root.sourceName(root.openaiProviders[1]), "Codex · al***@ex*** · 1");
     assert.equal(root.sourceName(root.openaiProviders[2]), "Codex · al***@ex*** · 2");
@@ -910,7 +928,9 @@ test("reset target metadata is discarded and no reset launch action remains", ()
     assert.equal("resetAccountId" in records[0], false);
     assert.equal("resetTarget" in records[0].usage, false);
     assert.equal("resetTarget" in records[1].usage, false);
-    assert.doesNotMatch(JSON.stringify(records) + JSON.stringify(root.pluginData), /auth-secret|acct-secret|auth-proxy/);
+    assert.equal(records[1].sourceId, "cliproxyapi:codex:auth-proxy");
+    assert.doesNotMatch(JSON.stringify(records) + JSON.stringify(root.pluginData), /auth-secret|acct-secret|acct-proxy/);
+    assert.doesNotMatch(JSON.stringify(records[1].usage) + JSON.stringify(root.pluginData), /auth-proxy/);
     assert.doesNotMatch(source, /opentracker\s+reset\s+codex/);
     assert.doesNotMatch(source, /openResetTerminal/);
 });
@@ -970,6 +990,32 @@ test("bar label visibility defaults on and persists explicit boolean choices", (
     assert.equal(root.showBarLabels, false);
 });
 
+test("Codex seats that share an account ID keep separate pins after reordered and partial fetches", () => {
+    const root = makeRoot();
+    const seat = (authIndex, usedPercent) => ({
+        provider: "cliproxyapi",
+        usage: { accountProvider: "codex", accountId: "shared", authIndex, usage: { primary: { usedPercent } } }
+    });
+    const a = "cliproxyapi:codex:seat-a";
+    const b = "cliproxyapi:codex:seat-b";
+    const displayed = () => Array.from(root.selectBarProviders(root.providers, root.barSources), item => [item.sourceId, item.usage.primary.usedPercent]);
+    root.pluginService = { savePluginData: (_id, key, value) => { root[key] = value; return true; } };
+    root.barSources = [];
+    root.parseProviderOutput("codex", JSON.stringify([seat("seat-b", 20), seat("seat-a", 10)]));
+    root.toggleBarSource(b);
+    assert.deepEqual(displayed(), [[b, 20]]);
+    root.toggleBarSource(a);
+    assert.deepEqual(displayed(), [[b, 20], [a, 10]]);
+    root.parseProviderOutput("codex", JSON.stringify([seat("seat-a", 11), seat("seat-b", 21)]));
+    assert.deepEqual(displayed(), [[b, 21], [a, 11]]);
+    root.fetchActive.codex = true;
+    root.pendingFetches = 1;
+    root.finishFetch("codex", 1, JSON.stringify([seat("seat-b", 22)]));
+    assert.deepEqual(displayed(), [[b, 22], [a, 11]]);
+    assert.equal(root.sourceIsStale(a), true);
+    assert.equal(root.sourceIsStale(b), false);
+});
+
 test("family fetch exit one updates valid accounts and retains missing accounts as stale", () => {
     const root = makeRoot();
     root.parseProviderOutput("codex", JSON.stringify([
@@ -977,18 +1023,18 @@ test("family fetch exit one updates valid accounts and retains missing accounts 
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "kept", authIndex: "x", usage: { primary: { usedPercent: 20 } } } },
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "stale", authIndex: "y", usage: { primary: { usedPercent: 30 } } } }
     ]));
-    const oldTimestamp = root.providerUpdatedAt("cliproxyapi:codex:stale");
+    const oldTimestamp = root.providerUpdatedAt("cliproxyapi:codex:y");
     root.fetchActive.codex = true;
     root.pendingFetches = 1;
     root.finishFetch("codex", 1, JSON.stringify([
         { provider: "codex", usage: { primary: { usedPercent: 11 } } },
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "kept", authIndex: "x", usage: { primary: { usedPercent: 21 } } } }
     ]));
-    assert.deepEqual(Array.from(root.openaiProviders, item => item.sourceId), ["codex", "cliproxyapi:codex:kept", "cliproxyapi:codex:stale"]);
+    assert.deepEqual(Array.from(root.openaiProviders, item => item.sourceId), ["codex", "cliproxyapi:codex:x", "cliproxyapi:codex:y"]);
     assert.equal(root.openaiProviders[1].usage.primary.usedPercent, 21);
-    assert.equal(root.providerUpdatedAt("cliproxyapi:codex:stale"), oldTimestamp);
-    assert.equal(root.sourceIsStale("cliproxyapi:codex:stale"), true);
-    assert.equal(root.sourceIsStale("cliproxyapi:codex:kept"), false);
+    assert.equal(root.providerUpdatedAt("cliproxyapi:codex:y"), oldTimestamp);
+    assert.equal(root.sourceIsStale("cliproxyapi:codex:y"), true);
+    assert.equal(root.sourceIsStale("cliproxyapi:codex:x"), false);
     assert.equal(root.providerError("codex"), "Some accounts could not be refreshed");
     root.fetchActive.codex = true;
     root.pendingFetches = 1;
@@ -1004,7 +1050,7 @@ test("partial output leaves an omitted local account timestamp unchanged", () =>
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "fresh-proxy", authIndex: "auth-a", usage: { primary: { usedPercent: 20 } } } }
     ]));
     root.providerTimes.codex = 1000;
-    root.providerTimes["cliproxyapi:codex:fresh-proxy"] = 1000;
+    root.providerTimes["cliproxyapi:codex:auth-a"] = 1000;
     root.clockNow = 61000;
     const localTimestamp = root.providerUpdatedAt("codex");
     const localAge = root.sourceUpdatedLabel("codex");
@@ -1016,10 +1062,10 @@ test("partial output leaves an omitted local account timestamp unchanged", () =>
 
     assert.equal(root.providerUpdatedAt("codex"), localTimestamp);
     assert.equal(root.sourceUpdatedLabel("codex"), localAge);
-    assert.ok(root.providerUpdatedAt("cliproxyapi:codex:fresh-proxy") > 1000);
+    assert.ok(root.providerUpdatedAt("cliproxyapi:codex:auth-a") > 1000);
     assert.equal(root.sourceIsStale("codex"), true);
     assert.equal(root.sourceError("codex"), "Some accounts could not be refreshed");
-    assert.equal(root.sourceError("cliproxyapi:codex:fresh-proxy"), "");
+    assert.equal(root.sourceError("cliproxyapi:codex:auth-a"), "");
 });
 
 test("unsupported accounts stay visible as stale and make a successful process partial", () => {
@@ -1028,7 +1074,7 @@ test("unsupported accounts stay visible as stale and make a successful process p
         { provider: "codex", usage: { primary: { usedPercent: 10 } } },
         { provider: "cliproxyapi", usage: { accountProvider: "codex", accountId: "old-proxy", authIndex: "auth-a", usage: { primary: { usedPercent: 20 } } } }
     ]));
-    const oldProxy = root.openaiProviders.find(item => item.sourceId === "cliproxyapi:codex:old-proxy");
+    const oldProxy = root.openaiProviders.find(item => item.sourceId === "cliproxyapi:codex:auth-a");
     const oldTimestamp = root.providerUpdatedAt(oldProxy.sourceId);
     const missingProxy = { provider: "codex", sourceId: "cliproxyapi:codex:missing-proxy", origin: "cliproxyapi", usage: { primary: { usedPercent: 30 } } };
     root.openaiProviders = root.openaiProviders.concat([missingProxy]);
@@ -1048,7 +1094,7 @@ test("unsupported accounts stay visible as stale and make a successful process p
     assert.equal(root.sourceError(oldProxy.sourceId), "Some accounts could not be refreshed");
     assert.ok(root.openaiProviders.some(item => item.sourceId === missingProxy.sourceId));
     assert.equal(root.sourceIsStale(missingProxy.sourceId), true);
-    assert.equal(root.providerStale["cliproxyapi:codex:new-unsupported"], true);
+    assert.equal(root.providerStale["cliproxyapi:codex:auth-b"], true);
     assert.equal(root.providerError("codex"), "Some accounts could not be refreshed");
     assert.equal(root.openaiProviders.find(item => item.sourceId === "codex").usage.primary.usedPercent, 11);
 });
@@ -1192,7 +1238,7 @@ test("full alert queue preserves the fifth account latch for a later refresh", (
     }));
     root.parseProviderOutput("codex", JSON.stringify(rows(0)));
     root.parseProviderOutput("codex", JSON.stringify(rows(96)));
-    const fifthId = "cliproxyapi:codex:acct-5";
+    const fifthId = "cliproxyapi:codex:auth-5";
     assert.equal(root.alertProcessBusy, true);
     assert.equal(root.alertQueue.length, 3);
     assert.equal(state.sources[fifthId].windows[fifthId + ":primary"].used, 0);
@@ -1217,8 +1263,8 @@ test("proxy alert state is keyed by source and notifications omit account identi
     ]);
     root.parseProviderOutput("codex", output(0));
     root.parseProviderOutput("codex", output(96));
-    assert.ok(state.sources["cliproxyapi:codex:acct-one"]);
-    assert.ok(state.sources["cliproxyapi:codex:acct-two"]);
+    assert.ok(state.sources["cliproxyapi:codex:auth-one"]);
+    assert.ok(state.sources["cliproxyapi:codex:auth-two"]);
     const notifications = [root.alertActiveRecord, ...root.alertQueue].filter(Boolean).map(record => record.body).join("\n");
     assert.match(notifications, /Codex proxy account/);
     assert.doesNotMatch(notifications, /acct-one|acct-two|auth-one|auth-two|example\.invalid/);
